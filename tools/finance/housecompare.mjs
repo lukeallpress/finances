@@ -47,17 +47,21 @@ const LINES = [
   // Liberty serves both addresses, so payee alone cannot tell the two accounts
   // apart: the old house's is a flat $45.38 that has not moved since 2018, the
   // new one is metered. Valley Utilities is unambiguously the old house and was
-  // still billing a month after the sale. The new figure is taken from the first
-  // Redondo bill until the Oct 19 draft lands and gives the ledger something to
-  // measure.
+  // still billing a month after the sale. Water at Redondo is seasonal, so the
+  // ledger cannot measure it yet — the four bills on record run Aug to Nov, which
+  // is the falling half of the curve. The stated figure is an annual average
+  // built from the rate schedule instead. See finance-private/accounts/liberty/.
   {
     key: 'water', label: 'Water and sewer', kind: 'utility',
     match: /valley utilities|liberty utilitie|epcor/i,
     matchBefore: /valley utilities|liberty utilitie|epcor/i,
-    statedAfter: 143,
-    statedNote: 'Ongoing water and sewer from the Redondo bills — $143.30 in October. '
-      + 'The one payment in the ledger so far, $166.51, carried $120 of one-off setup, '
-      + 'so measuring it would overstate the rate.',
+    statedAfter: 130,
+    statedNote: 'Annual average for the Redondo water and sewer account. Sewer is a '
+      + 'flat $66.16 every month; water swings from about $35 in winter to about $100 '
+      + 'in high summer under the current tier schedule, where everything above 3,000 '
+      + 'gallons costs $2.82 per thousand. Billed $105.05 in November and $101.64 in '
+      + 'October, but those are winter numbers — budgeting off them would understate '
+      + 'the year by roughly $300.',
     matchAfter: /ez-pay|lu az/i,
     lingered: /valley utilities|liberty utilitie/i,
   },
@@ -168,7 +172,15 @@ export function houseCompare(config, payload, transactions) {
       before = 0;
       after = round(m.escrow.totalMonthly);
       note = 'Included in the old all-in payment above';
-    } else if (endedMatchers.some((e) => e.key === line.key)) {
+    } else if (endedMatchers.some((e) => e.key === line.key)
+      && line.statedAfter == null && !line.matchAfter) {
+      // An ended commitment only zeroes a line out when nothing replaced it.
+      // A line that carries statedAfter or matchAfter describes a service that
+      // continues under a new provider at the new house, so the old account
+      // closing is a provider change, not the end of the expense. Without this
+      // guard the Liberty sewer closure zeroed the whole water line: the old
+      // house's Valley Utilities bill vanished from the before figure and the
+      // Redondo water account vanished from the after figure.
       const e = endedMatchers.find((x) => x.key === line.key);
       before = round(e.was ?? perMonth(line.matchBefore ?? line.match, oldFrom, moveIn).monthly);
       after = 0;
