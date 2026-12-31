@@ -22,6 +22,8 @@
  * advice — it is the maths a conversation with a lender should start from.
  */
 
+import { amortisation } from './analyze.mjs';
+
 const round = (n, p = 2) => Math.round(n * 10 ** p) / 10 ** p;
 
 /** Standard amortising payment. */
@@ -74,11 +76,17 @@ export function refinance(config, payload) {
   // The payment due on the 1st has been made by the time anyone reads this.
   const paymentsMade = Math.max(0,
     monthsElapsed + (config.asOf >= m.firstPaymentDate ? 1 : 0));
-  const balanceNow = round(balanceAfter(m.originalPrincipal, m.rate, m.monthlyPI, paymentsMade));
+  // Read off the schedule rather than recomputed, so principal already paid in
+  // ahead of schedule is in both figures.
+  const schedule = amortisation(m);
+  const balanceNow = paymentsMade > 0
+    ? schedule[Math.min(paymentsMade, schedule.length) - 1].balance : m.originalPrincipal;
   const buydownEnds = addMonths(firstPayment, bd.months);
-  const balanceAtBuydownEnd = round(
-    balanceAfter(m.originalPrincipal, m.rate, m.monthlyPI, bd.months),
-  );
+  const balanceAtBuydownEnd = schedule[Math.min(bd.months, schedule.length) - 1].balance;
+  // Cash that has already gone into the loan, as distinct from `cashIn`, which
+  // is cash still being considered.
+  const paidIn = round((m.curtailments ?? [])
+    .filter((c) => c.date <= config.asOf).reduce((s, c) => s + c.amount, 0));
   const subsidyRemaining = round(Math.max(0, bd.months - paymentsMade) * bd.monthlySubsidy);
   const termLeftAtEnd = m.termMonths - bd.months;
 
@@ -110,7 +118,9 @@ export function refinance(config, payload) {
     keepsBuydown: true,
     term: termLeftAtEnd,
     totalInterestLeft: round(totalInterest(balanceAtBuydownEnd, m.rate, m.monthlyPI, termLeftAtEnd)),
-    note: 'The baseline every other row is measured against.',
+    note: paidIn > 0
+      ? 'The baseline: the paydown is in the balance, but the payment has not been re-amortised.'
+      : 'The baseline every other row is measured against.',
   });
 
   // ── Recast now ────────────────────────────────────────────────────────────
@@ -121,8 +131,9 @@ export function refinance(config, payload) {
   const recastPI = round(payment(recastPrincipal, m.rate, recastTermNow));
   scenarios.push({
     key: 'recast-now',
-    label: `Recast now, ${cashIn.toLocaleString()} in`,
-    when: 'Within weeks',
+    label: cashIn > 0 ? `Recast now, $${cashIn.toLocaleString()} in`
+      : paidIn > 0 ? `Recast the $${paidIn.toLocaleString()} already paid in` : 'Recast now',
+    when: m.recast?.feePaidOn ? 'Requested' : 'Within weeks',
     rate: m.rate,
     principal: recastPrincipal,
     pi: recastPI,
@@ -142,8 +153,9 @@ export function refinance(config, payload) {
     totalInterestLeft: round(totalInterest(recastPrincipal, m.rate, recastPI, recastTermNow)),
     note: 'Same rate, same payoff date, no closing costs, buydown survives. Cannot lower the '
       + 'rate — this is the move that does not depend on the market.',
-    verify: 'UWM must offer a recast on this loan; most conventional servicers do, typically '
-      + 'with a minimum principal reduction and a fee of a few hundred dollars.',
+    verify: m.recast?.note
+      ?? ('UWM must offer a recast on this loan; most conventional servicers do, typically '
+      + 'with a minimum principal reduction and a fee of a few hundred dollars.'),
   });
 
   // ── Refinance at the buydown's end, at a range of rates ────────────────────
@@ -231,21 +243,32 @@ export function refinance(config, payload) {
   const recastScenario = scenarios.find((s) => s.key === 'recast-now');
   const burnAfterRecast = Math.max(1, burnNow - (payingNow - recastScenario.total));
 
+  // The trade is the same whether the cash is about to go in or already has.
+  // In the second case today's balances are the "after", and the "before" is
+  // today plus what went in.
+  const already = cashIn === 0 && paidIn > 0;
+  const moved = already ? paidIn : cashIn;
+  const liquidBefore = already ? liquid + moved : liquid;
+  const liquidAfter = already ? liquid : liquid - moved;
   const liquidity = {
-    liquidNow: round(liquid),
+    already,
+    moved,
+    liquidNow: round(liquidBefore),
     burnNow: round(burnNow),
-    runwayNow: round(liquid / burnNow, 1),
-    liquidAfter: round(liquid - cashIn),
+    runwayNow: round(liquidBefore / burnNow, 1),
+    liquidAfter: round(liquidAfter),
     burnAfter: round(burnAfterRecast),
-    runwayAfter: round((liquid - cashIn) / burnAfterRecast, 1),
+    runwayAfter: round(liquidAfter / burnAfterRecast, 1),
     barclaysApy: (config.accounts.find((a) => a.apy) ?? {}).apy ?? null,
-    interestForgone: round(cashIn * ((config.accounts.find((a) => a.apy) ?? {}).apy ?? 0)),
-    interestAvoided: round(cashIn * m.rate),
+    interestForgone: round(moved * ((config.accounts.find((a) => a.apy) ?? {}).apy ?? 0)),
+    interestAvoided: round(moved * m.rate),
   };
   liquidity.arbitrage = round(liquidity.interestAvoided - liquidity.interestForgone);
 
   return {
     cashIn,
+    paidIn,
+    recast: m.recast ?? null,
     asOfMonth,
     paymentsMade,
     balanceNow,

@@ -75,9 +75,13 @@ const firstMonth = monthOf(transactions[0].date);
 const lastMonth = monthOf(asOf);
 const months = monthRange(firstMonth, lastMonth);
 
-// Trailing windows. The last month is partial, so "trailing 12" ends with the
-// last *complete* month to keep averages honest.
-const completeMonths = months.slice(0, -1);
+// Trailing windows. The last month is usually partial, so "trailing 12" ends
+// with the last *complete* month to keep averages honest. A position taken on
+// the last day of a month is the exception: that month is over, and leaving it
+// out would hide the most recent one from every average on the page.
+const [asOfY, asOfM, asOfD] = asOf.split('-').map(Number);
+const monthClosed = asOfD === new Date(Date.UTC(asOfY, asOfM, 0)).getUTCDate();
+const completeMonths = monthClosed ? months : months.slice(0, -1);
 const t12 = completeMonths.slice(-12);
 const t3 = completeMonths.slice(-3);
 
@@ -329,7 +333,19 @@ if (ledgerStats?.duplicatesSuppressed) {
 }
 
 // 7. Withholding against a rough projection of what will actually be owed.
-if (pay.tax && Math.abs(pay.tax.totalGap) > 1500) {
+// Once the year's withholding is known, the question stops being "how short is
+// the W-4" and becomes "what is still owed", so the measured figure replaces
+// the projection.
+const withheld = config.taxAssumptions?.withheld;
+if (withheld && config.taxReserve?.amount) {
+  dq.push({
+    severity: 'serious',
+    title: `About $${Math.round(config.taxReserve.amount).toLocaleString()} of ${withheld.year} federal tax falls due in April`,
+    detail: `Federal withholding for ${withheld.year} finished near $${Math.round(withheld.total).toLocaleString()}`
+      + `${withheld.safeHarborCleared ? ', which clears the underpayment-penalty safe harbour but not the bill' : ''}. `
+      + `${config.taxReserve.note} This is arithmetic over stated assumptions, not tax advice.`,
+  });
+} else if (pay.tax && Math.abs(pay.tax.totalGap) > 1500) {
   const short = pay.tax.totalGap > 0;
   dq.push({
     severity: short ? 'serious' : 'warning',
@@ -362,7 +378,7 @@ if (w4?.januaryReset?.required) {
   });
   dq.push({
     severity: 'warning',
-    title: `Take-home drops to ${'$'}${w4.cashImpact.monthlyAfter.toLocaleString()}/mo for the rest of 2026`,
+    title: `Take-home is ${'$'}${Math.round(w4.cashImpact.monthlyAfter).toLocaleString()}/mo until the W-4s are reset`,
     detail: w4.cashImpact.note,
   });
 }
@@ -371,6 +387,50 @@ if (config.taxAssumptions?.safeHarbor?.verify) {
     severity: 'good',
     title: 'A cheaper way through Q4 exists, and it needs one number from the 2025 return',
     detail: `${config.taxAssumptions.safeHarbor.note} ${config.taxAssumptions.safeHarbor.howToFind}`,
+  });
+}
+
+// 7c. Side income that has actually arrived. Kept out of the affordability
+// scenarios on purpose, which makes it easy to forget it exists.
+const sideRecent = config.income?.sideBusiness?.recent;
+if ((sideRecent?.received ?? sideRecent?.toLuke) > 0) {
+  dq.push({
+    severity: 'good',
+    title: `${config.income.sideBusiness.shortName ?? config.income.sideBusiness.name} has paid ${config.income.sideBusiness.owner} $${Math.round(sideRecent.received ?? sideRecent.toLuke).toLocaleString()} since ${new Date(`${sideRecent.from}T12:00:00Z`).toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })}`,
+    detail: config.income.sideBusiness.note,
+  });
+}
+
+// 7d. Principal paid in ahead of schedule, and whether it has been recast.
+const paidIn = (config.mortgage.curtailments ?? [])
+  .filter((c) => c.date <= asOf).reduce((s, c) => s + c.amount, 0);
+if (paidIn > 0 && config.mortgage.recast && !config.mortgage.recast.confirmedPI) {
+  dq.push({
+    severity: 'warning',
+    title: `$${paidIn.toLocaleString()} of extra principal is in — confirm the recast payment with UWM`,
+    detail: config.mortgage.recast.note,
+  });
+}
+
+// 7e. Monthly charges that have appeared but nobody has confirmed.
+for (const x of config.commitments?.planned ?? []) {
+  if (!x.verify) continue;
+  dq.push({
+    severity: 'warning',
+    title: `A new monthly charge to confirm: ${x.name}, $${x.monthly.toLocaleString()}`,
+    detail: x.note,
+  });
+}
+
+// 7f. Investment balances whose feed has stopped.
+const staleHoldings = config.investments.holdings.filter((h) => h.staleSince);
+if (staleHoldings.length) {
+  const since = staleHoldings.map((h) => h.staleSince).sort()[0];
+  dq.push({
+    severity: 'warning',
+    title: `${staleHoldings.length} investment balance${staleHoldings.length === 1 ? ' has' : 's have'} not refreshed since ${since}`,
+    detail: `${staleHoldings.map((h) => h.name).join(', ')}. The connection needs signing in again `
+      + 'in Simplifi; until then these are the last figures it saw.',
   });
 }
 

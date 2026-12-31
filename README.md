@@ -32,6 +32,19 @@ Importing is safe to repeat: the same export merged twice changes nothing, a
 longer one adds only what is new, and a correction recorded against a
 transaction id in `finance-private/overrides.json` survives every future import.
 
+Without a CSV export, the same rows can come from the Quicken MCP connector.
+Ask Claude to pull `transactions_since` into `finance-private/quicken/`, then:
+
+```bash
+npm run finance:quicken -- finance-private/quicken/<pull>.json --dry-run
+npm run finance:quicken -- finance-private/quicken/<pull>.json
+npm run finance:import
+```
+
+It writes the pull into `transactions.csv` in the export's own format, so the
+import above treats it like any other. Scheduled reminders the bank never
+matched are not money and are dropped; `--dry-run` lists what would be added.
+
 ```bash
 npm run dev              # local preview on :4322
 npm run finance          # rebuild only, no commit

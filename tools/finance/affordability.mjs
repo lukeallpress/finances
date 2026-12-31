@@ -57,6 +57,11 @@ export function affordability(config, payload, transactions, catRollup) {
   let oldHousing = 0;
   let setup = 0;
   const contractDate = config.realEstate[0].contractDate;
+  // Payments on the new loan are housing too, but they are not what the old
+  // house cost. They stay out of the baseline — the new payment is added back
+  // from the loan terms — and out of the old-house figure as well.
+  const newLoanFrom = m.firstPaymentDate.slice(0, 7);
+  const soldMonth = config.soldHome?.soldOn?.slice(0, 7) ?? null;
   const byCategory = new Map();
   for (const t of transactions) {
     if (t.flow !== 'expense') continue;
@@ -64,7 +69,9 @@ export function affordability(config, payload, transactions, catRollup) {
     const amt = -t.amount;
     if (t.category === 'Home:Mortgage' || t.category === 'Home:HOA Dues'
       || OLD_HOUSING.test(t.rawPayee ?? t.payee)) {
-      oldHousing += amt;
+      const onNewLoan = t.category === 'Home:Mortgage' && t.date.slice(0, 7) >= newLoanFrom
+        && !OLD_HOUSING.test(t.rawPayee ?? t.payee);
+      if (!onNewLoan) oldHousing += amt;
       continue;
     }
     if (SETUP_CATEGORIES.has(t.category) && t.date >= contractDate) {
@@ -83,7 +90,11 @@ export function affordability(config, payload, transactions, catRollup) {
   const measuredBaseline = round([...byCategory.values()].reduce((s2, v) => s2 + v, 0) / 12);
   const baseline = round(measuredBaseline + plannedMonthly);
   const setupMonthly = round(setup / 12);
-  const oldHousingMonthly = round(oldHousing / 12);
+  // Averaged over the months the old house was actually being paid for. Over a
+  // flat twelve, the figure shrinks every month the sale recedes.
+  const oldMonths = soldMonth
+    ? Math.max(1, [...t12].filter((mo) => mo <= soldMonth).length) : 12;
+  const oldHousingMonthly = round(oldHousing / oldMonths);
 
   // Standing savings transfers are cash leaving the account. They are not
   // spending, so they sit below the operating line — but they are not free

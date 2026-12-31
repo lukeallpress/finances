@@ -180,6 +180,10 @@ export function loadTransactions(csvPath, config) {
     for (const f of fixes) {
       if (!f.re.test(rawPayee)) continue;
       if (f.date && f.date !== date) continue;
+      // `from` makes a rule forward-looking: it applies on and after that day
+      // and leaves history, which the ledger never rewrites, alone.
+      if (f.from && date < f.from) continue;
+      if (f.account && f.account !== r[idx.Account].trim()) continue;
       if (f.category) { category = f.category; recategorised = rawCategory; }
       if (f.flow) flowOverride = f.flow;
       break;

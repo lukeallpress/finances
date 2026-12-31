@@ -158,6 +158,10 @@ export function detectRecurring(transactions, asOf, lookbackDays = 550) {
   for (const t of transactions) {
     if (t.flow !== FLOW.EXPENSE) continue;
     if (toTime(t.date) < cutoff) continue;
+    // The mortgage is carried on its own line everywhere it matters, from the
+    // loan terms rather than from the feed. Detected here as well, it is counted
+    // twice — and listed among the charges that "could simply stop".
+    if (t.category === 'Home:Mortgage') continue;
     if (!groups.has(t.merchant)) groups.set(t.merchant, []);
     groups.get(t.merchant).push(t);
   }
@@ -395,11 +399,25 @@ export function amortisation(m) {
 
   const buydownMonths = m.buydown?.months ?? 0;
 
+  // Principal paid outside the schedule. It comes off the balance after the
+  // regular payment of the month it lands in, so the following month's interest
+  // is charged on the smaller figure. That is a few days generous or mean
+  // depending on the date, and well inside what a statement will correct.
+  // The payment itself does not move: only a recast changes `monthlyPI`.
+  const extra = new Map();
+  for (const c of m.curtailments ?? []) {
+    const k = c.date.slice(0, 7);
+    extra.set(k, (extra.get(k) ?? 0) + c.amount);
+  }
+
   for (let n = 1; n <= m.termMonths && balance > 0.005; n++) {
     const interest = balance * rate;
     // A buydown subsidises the *interest*; scheduled principal is unchanged.
-    const principal = m.monthlyPI - interest;
+    const principal = Math.min(balance, m.monthlyPI - interest);
     balance = Math.max(0, balance - principal);
+    const curtailment = Math.min(balance,
+      extra.get(`${y}-${String(mo).padStart(2, '0')}`) ?? 0);
+    balance -= curtailment;
 
     const outOfPocketPI = n <= buydownMonths ? m.buydown.borrowerPI : m.monthlyPI;
     rows.push({
@@ -408,6 +426,7 @@ export function amortisation(m) {
       payment: round(outOfPocketPI + m.escrow.totalMonthly),
       principal: round(principal),
       interest: round(interest),
+      curtailment: round(curtailment),
       subsidy: n <= buydownMonths ? round(m.buydown.monthlySubsidy) : 0,
       escrow: round(m.escrow.totalMonthly),
       balance: round(balance),

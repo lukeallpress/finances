@@ -236,6 +236,9 @@ function viewRefinance() {
   const L = R.liquidity;
   const recast = R.scenarios.find((s) => s.key === 'recast-now');
   const sameRate = R.scenarios.find((s) => s.key === `refi-${Math.round(m.rate * 10000)}-360`);
+  // Principal has gone in and nothing further is being modelled: the proposal
+  // is no longer a proposal, and the copy below has to say so.
+  const paidIn = L.already;
 
   root.append(h(`<div class="view-intro">
     <h2>Refinancing, and the thing to do first</h2>
@@ -267,8 +270,10 @@ function viewRefinance() {
   root.append(h(`
     <section class="proposal">
       <div class="proposal-head">
-        <div class="proposal-step">Step 1 · now</div>
-        <h3>Recast, don't refinance — put the ${money(R.cashIn)} in and ask UWM to re-amortise</h3>
+        <div class="proposal-step">${paidIn ? 'Step 1 · under way' : 'Step 1 · now'}</div>
+        <h3>${paidIn
+    ? `The ${money(R.paidIn)} is in — the recast is what turns it into a lower payment`
+    : `Recast, don't refinance — put the ${money(R.cashIn)} in and ask UWM to re-amortise`}</h3>
       </div>
       <div class="proposal-grid">
         <div class="proposal-fig">
@@ -284,7 +289,7 @@ function viewRefinance() {
         <div class="proposal-fig proposal-fig--good">
           <span class="proposal-fig-label">Saves from Sep 2027</span>
           <span class="proposal-fig-value">${money(recast.savingVsNothing)}<small>/mo</small></span>
-          <span class="proposal-fig-sub">break-even in ${recast.breakEvenMonths} of a month</span>
+          <span class="proposal-fig-sub">pays for itself in ${recast.breakEvenMonths <= 1 ? 'the first month' : `${recast.breakEvenMonths} months`}</span>
         </div>
       </div>
       <p class="proposal-note">Same rate, same payoff date, no closing costs, no new 30-year
@@ -345,7 +350,24 @@ function viewRefinance() {
   root.append(tbl);
 
   // The trade-off nobody mentions.
-  root.append(h('<h3 class="section-head">What the ' + money(R.cashIn) + ' costs you</h3>'));
+  root.append(h('<h3 class="section-head">What the ' + money(L.moved) + (paidIn ? ' cost you' : ' costs you') + '</h3>'));
+  if (paidIn) {
+    root.append(h(`<div class="alert alert--serious">
+    <div class="alert-when">The trade</div>
+    <div>
+      <h4>Runway went from ${L.runwayNow} months to ${L.runwayAfter}</h4>
+      <p>The money is worth more against the mortgage than in the account —
+      ${money(L.interestAvoided)} a year of interest avoided at ${pct(m.rate * 100, 3)} against
+      ${money(L.interestForgone)} earned at ${pct(L.barclaysApy * 100, 2)}, a net
+      ${money(L.arbitrage)} a year.</p>
+      <p>It also turned buffer into equity you cannot spend. Liquid cash went from
+      ${money(L.liquidNow)} to ${money(L.liquidAfter)}, and at a burn of
+      ${money(L.burnAfter)}/mo that is ${L.runwayAfter} months rather than ${L.runwayNow}.</p>
+      <p>What is left in savings is also the April tax reserve. Before any more of it follows,
+      take the reserve out of the number first.</p>
+    </div>
+  </div>`));
+  } else {
   root.append(h(`<div class="alert alert--serious">
     <div class="alert-when">The trade</div>
     <div>
@@ -363,13 +385,18 @@ function viewRefinance() {
       reduction and keeps half the buffer, and the recast fee is the same either way.</p>
     </div>
   </div>`));
+  }
 
   root.append(h(`<div class="method">
     <h4>What would change these numbers</h4>
-    <p><b>UWM's recast policy.</b> The whole proposal rests on it. Most conventional servicers
+    ${paidIn && R.recast?.feePaidOn
+    ? `<p><b>UWM's confirmation.</b> The fee went out on ${dateLabel(R.recast.feePaidOn)}; nothing
+    here has seen the new payment yet. Until a statement shows it, the recast figure is this
+    page's arithmetic, not UWM's.</p>`
+    : `<p><b>UWM's recast policy.</b> The whole proposal rests on it. Most conventional servicers
     recast, usually with a minimum principal reduction and a fee of a few hundred dollars, but
     it is not a right — it is at the servicer's discretion. One phone call settles it, and it is
-    the call to make before anything else.</p>
+    the call to make before anything else.</p>`}
     <p><b>Whether the buydown subsidy survives a recast.</b> The agreement schedules fixed
     dollar amounts against interest, so it should continue — but ask, because it is worth
     ${money(R.subsidyRemaining)} and the answer decides whether the saving starts this month or
@@ -382,6 +409,113 @@ function viewRefinance() {
   </div>`));
 
   return root;
+}
+
+// ── Paycheck: withholding as it actually ran, and the W-4s to file next ─────
+
+function withholdingActuals(tax, pay) {
+  const box = document.createElement('div');
+  const a = tax.assumptions;
+  const wh = a.withheld;
+  const w4 = a.w4Recommendations;
+  const reserve = D.taxReserve;
+  // Config keys people by first name in lower case; the receipts carry the
+  // display name. Match one to the other rather than spelling either out here.
+  const people = pay.earners.map((e) => ({ key: e.name.toLowerCase(), name: e.name }));
+
+  box.append(h('<h3 class="section-head">Withholding — how the year ended</h3>'));
+  if (wh && reserve?.amount) {
+    box.append(h(`<div class="alert alert--serious">
+      <div class="alert-when">April ${wh.year + 1}</div>
+      <div>
+        <h4>About ${money(reserve.amount)} of ${wh.year} federal tax is still to pay</h4>
+        <p>${esc(reserve.note)}</p>
+        <p class="muted">Arithmetic over stated assumptions, not tax advice. The figures are laid
+        out so whoever files the return can check them.</p>
+      </div>
+    </div>`));
+
+    const work = h(`<div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Step</th><th class="num">Amount</th><th>Note</th></tr></thead>
+      <tbody></tbody></table></div>`);
+    const wb = work.querySelector('tbody');
+    const row = (label, val, note, cls = '') => wb.append(h(
+      `<tr class="${cls}"><td>${label}</td><td class="num">${money(val)}</td>
+       <td class="muted">${note}</td></tr>`));
+    row('Federal tax before credits', tax.grossFederalTax,
+      `${esc(tax.source)}, run ${dateLabel(tax.runOn)}, on ${money(tax.taxableIncome)} of taxable income`);
+    row('Less credits', -tax.credits, '');
+    row('Federal tax for the year', tax.federalOnWages, '', 'tr-rule');
+    for (const p of people) {
+      if (wh[p.key] == null) continue;
+      row(`Withheld — ${esc(p.name)}`, -wh[p.key], '');
+    }
+    row('Still to pay', tax.federalOnWages - wh.total, esc(wh.basis), 'tr-total');
+    for (const q of tax.openQuestions.filter((x) => x.worth)) {
+      row(`&nbsp;&nbsp;could move it by`, -q.worth, esc(q.issue));
+    }
+    box.append(work);
+  }
+
+  const rec = w4?.januaryReset?.recommended;
+  const filed = w4?.asFiled;
+  if (rec && filed) {
+    const total = (o, k) => people.reduce((s2, p) => s2 + (o[p.key]?.[k] ?? 0), 0);
+    box.append(h('<h3 class="section-head">The W-4s to file now</h3>'));
+    box.append(h(`<div class="alert alert--warning">
+      <div class="alert-when">By ${dateLabel(w4.januaryReset.by)}</div>
+      <div>
+        <h4>Take-home goes from ${money(total(filed, 'netPerCheque'))} to about
+        ${money(total(rec, 'netPerCheque'))} a fortnight</h4>
+        <p>${esc(w4.januaryReset.why)}</p>
+      </div>
+    </div>`));
+
+    const step = (v, kind) => {
+      if (kind === 'check') return v ? '<b>Checked</b>' : 'Not checked';
+      if (kind === 'text') return v ? esc(v) : '—';
+      if (v == null) return 'Blank';
+      return money2(v);
+    };
+    const fields = [
+      ['Step 1(c) — filing status', 'step1c', 'text'],
+      ['Step 2(c) — two jobs', 'step2c', 'check'],
+      ['Step 3 — dependents', 'step3', 'money'],
+      ['Step 4(a) — other income', 'step4a', 'money'],
+      ['Step 4(b) — deductions', 'step4b', 'money'],
+      ['Step 4(c) — extra withholding', 'step4c', 'money'],
+    ];
+    const t = h(`<div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Line on the form</th>${people.map((p) =>
+    `<th class="num">${esc(p.name)} — on file</th><th class="num">${esc(p.name)} — file this</th>`).join('')}
+      </tr></thead><tbody></tbody></table></div>`);
+    const tb = t.querySelector('tbody');
+    for (const [label, key, kind] of fields) {
+      tb.append(h(`<tr><td>${label}</td>${people.map((p) => {
+        const was = filed[p.key] ?? {};
+        const now = rec[p.key] ?? {};
+        const changed = (was[key] ?? null) !== (now[key] ?? null) && key in was;
+        return `<td class="num muted">${key in was ? step(was[key], kind) : '—'}</td>
+          <td class="num">${changed ? `<b>${step(now[key], kind)}</b>` : step(now[key], kind)}</td>`;
+      }).join('')}</tr>`));
+    }
+    tb.append(h(`<tr class="tr-rule"><td>Federal tax per cheque</td>${people.map((p) =>
+      `<td class="num muted">${money2(filed[p.key]?.observedPerCheque ?? 0)}</td>
+       <td class="num">${money2(rec[p.key]?.federalPerCheque ?? 0)}</td>`).join('')}</tr>`));
+    tb.append(h(`<tr class="tr-total"><td><b>Take-home per cheque</b></td>${people.map((p) =>
+      `<td class="num muted">${filed[p.key]?.netPerCheque ? money2(filed[p.key].netPerCheque) : '—'}</td>
+       <td class="num"><b>${money2(rec[p.key]?.netPerCheque ?? 0)}</b></td>`).join('')}</tr>`));
+    box.append(t);
+
+    box.append(h(`<div class="method">
+      <h4>What this does and does not cover</h4>
+      <p><b>Wages.</b> Together the two forms withhold about ${money(rec.withheldPerYear)} a year
+      against roughly ${money(rec.owedOnWages)} of tax on the two salaries. ${esc(rec.basis)}</p>
+      ${rec.notCovered ? `<p><b>Not covered.</b> ${esc(rec.notCovered)}</p>` : ''}
+      ${rec.check ? `<p><b>Check it.</b> ${esc(rec.check)}</p>` : ''}
+    </div>`));
+  }
+  return box;
 }
 
 // ═══ VIEW: Commitments ══════════════════════════════════════════════════════
@@ -554,7 +688,7 @@ function viewAffordability() {
   const flow = [
     ['Take-home pay', A.takeHome, 'in'],
     ['Tax owed but not withheld', -A.withholdingShortfall, 'out',
-      'Olivia\'s cheque withholds no federal tax'],
+      'What the W-4s withheld short on wages before September; new ones should close it'],
     ['Spendable income', A.sustainableIncome, 'sub'],
     ['Housing', -now.housing, 'out', 'Principal, interest and escrow'],
     ['Everything else', -A.baseline, 'out',
@@ -984,8 +1118,13 @@ function viewPaycheck() {
     root.append(sec);
   }
 
-  // Withholding projection.
-  if (tax) {
+  // Where the year's withholding has been read off the receipts, the question
+  // is no longer a projection: it is what is left to pay, and what the next
+  // W-4s should say.
+  if (tax && !tax.bands) root.append(withholdingActuals(tax, D.paycheck));
+
+  // Withholding projection, for when there is no estimator run to defer to.
+  if (tax && tax.bands) {
     const a = tax.assumptions;
     const short = tax.totalGap > 0;
     root.append(h('<h3 class="section-head">Withholding, checked against a projection</h3>'));
@@ -1646,7 +1785,10 @@ function viewHouse() {
   const years = sched.filter((r) => r.n % 12 === 0);
   root.append(figure(
     'Paying it down',
-    `${money(m.totalInterest)} of interest over the full term if you never overpay. `
+    `${money(m.totalInterest)} of interest over the life of the loan `
+    + `${sched.some((r) => r.curtailment > 0)
+      ? `at today's payment, counting the ${money(sched.reduce((t, r) => t + (r.curtailment ?? 0), 0))} of extra principal already paid — which, left un-recast, ends it in ${monthLong(sched.at(-1).month)}. A recast trades that early finish for a lower payment. `
+      : 'if you never overpay. '}`
     + `The balance crosses half way in ${monthLong(sched.find((r) => r.balance < m.originalPrincipal / 2)?.month ?? sched.at(-1).month)}.`,
     (plot, leg) => {
       lineChart(plot, {

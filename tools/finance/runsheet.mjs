@@ -73,6 +73,16 @@ export function buildRunsheet(p) {
       + `${money(A.withholdingShortfall)} of that is tax owed and not withheld, so the figure to `
       + `plan against is ${money(A.sustainableIncome)}.`);
     w();
+    // The plan-against figure is a normal cheque. While catch-up W-4s are still
+    // on file, less than that is actually arriving, and the page should say so.
+    const w4 = tax?.assumptions?.w4Recommendations;
+    if (w4?.januaryReset?.required && w4.cashImpact?.monthlyAfter) {
+      w(`That is a normal cheque. **What is landing today is ${money(w4.cashImpact.monthlyAfter)} a `
+        + `month**, because both W-4s still carry the catch-up amounts filed in September. `
+        + `${w4.januaryReset.recommended
+          ? `New ones should lift it to about ${money(w4.januaryReset.recommended.monthlyTakeHome)}.` : ''}`);
+      w();
+    }
     w(table(['', 'Per month'], [
       ['Spendable income', money(A.sustainableIncome)],
       ['Housing', money(-nowS.housing)],
@@ -183,6 +193,16 @@ export function buildRunsheet(p) {
     ['**Home equity**', `**${money(H.homeEquity)}**`],
   ], ['l', 'r']));
   w();
+  const paid = (m.curtailments ?? []).filter((c) => c.date <= p.meta.asOf);
+  if (paid.length) {
+    const total = paid.reduce((s, c) => s + c.amount, 0);
+    w(`The mortgage figure includes **${money(total)} of extra principal** paid on `
+      + `${paid.map((c) => longDate(c.date)).join(' and ')}. `
+      + `${m.recast && !m.recast.confirmedPI
+        ? 'A recast looks to have been requested; until UWM confirms the new payment, the monthly figure below is unchanged.'
+        : ''}`);
+    w();
+  }
 
   // ── Income ────────────────────────────────────────────────────────────────
   w('## What comes in');
@@ -205,6 +225,18 @@ export function buildRunsheet(p) {
   w(`Pay is not flat. Summer months run light and December carries a third pay period, `
     + `so a budget built on the annual average will be short in July.`);
   w();
+  const side = A?.sideIncome;
+  if (side?.recent?.toLuke > 0) {
+    const r = side.recent;
+    w(`**${side.name}: ${money(r.received ?? r.toLuke)} to Luke since ${longDate(r.from)}**, from `
+      + `${money(r.billed)} billed. None of it is in the table above or in the affordability `
+      + `figures, and none of it has had tax withheld.`);
+    w();
+    w(table(['Client', 'What', 'Billed', 'To Luke'],
+      r.items.map((x) => [x.client, x.what, money(x.billed), money(x.toLuke, 2)]),
+      ['l', 'l', 'r', 'r']));
+    w();
+  }
 
   // ── Obligations ───────────────────────────────────────────────────────────
   w('## What goes out');
@@ -239,7 +271,13 @@ export function buildRunsheet(p) {
     + `${money(m.monthlyPI + m.escrow.totalMonthly + p.house.taxCheck.escrowGap)}. Neither is a surprise `
     + `and neither is negotiable, so the useful move is to start setting the difference aside now.`);
   w();
-  if (tax) {
+  if (tax?.assumptions?.withheld && p.taxReserve?.amount) {
+    const wh = tax.assumptions.withheld;
+    w(`**April ${wh.year + 1} — tax.** About ${money(p.taxReserve.amount)} still to pay. `
+      + `Federal withholding for ${wh.year} finished near ${money(wh.total)}. ${p.taxReserve.note} `
+      + `This is arithmetic over stated assumptions, not tax advice.`);
+    w();
+  } else if (tax) {
     w(`**April ${tax.assumptions.year + 1} — tax.** Withholding looks about `
       + `${money(Math.abs(tax.totalGap))} ${tax.totalGap > 0 ? 'short' : 'ahead'}. `
       + `One of the two paycheques withholds no federal tax at all, so household federal `

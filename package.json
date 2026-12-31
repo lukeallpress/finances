@@ -9,6 +9,7 @@
     "preview": "astro preview",
     "finance": "node tools/build-finance.mjs",
     "finance:import": "node tools/import-finance.mjs",
+    "finance:quicken": "node tools/import-quicken.mjs",
     "finance:check": "node tools/check-finance.mjs",
     "finance:publish": "node tools/build-finance.mjs && git add public/data.enc.json && (git diff --cached --quiet || git commit -m 'Update finance data') && git push"
   },
